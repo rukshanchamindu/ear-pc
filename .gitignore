@@ -1,0 +1,28 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Keep Cargo.lock committed for reproducible binary/release builds
+# Cargo.lock
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*.lnk
+
+# macOS / Linux
+.DS_Store
+*~
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*.iml
+
+# Logs & temp files
+*.log
+*.tmp
