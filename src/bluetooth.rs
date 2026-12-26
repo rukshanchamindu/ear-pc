@@ -1,4 +1,5 @@
 ﻿use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,20 +45,55 @@ pub enum BtEvent {
 pub struct BtHandle {
     pub tx: Sender<BtCommand>,
     pub rx: Receiver<BtEvent>,
+    egui_ctx: Arc<Mutex<Option<eframe::egui::Context>>>,
+}
+
+impl BtHandle {
+    /// Registers the `egui::Context` so incoming Bluetooth events wake the UI
+    /// without needing any polling `request_repaint_after` timers.
+    pub fn set_egui_ctx(&self, ctx: eframe::egui::Context) {
+        if let Ok(mut guard) = self.egui_ctx.lock() {
+            *guard = Some(ctx);
+        }
+    }
 }
 
 pub fn spawn_bt_worker() -> BtHandle {
     let (cmd_tx, cmd_rx) = unbounded::<BtCommand>();
+    let (raw_tx, raw_rx) = unbounded::<BtEvent>();
     let (evt_tx, evt_rx) = unbounded::<BtEvent>();
+    let egui_ctx: Arc<Mutex<Option<eframe::egui::Context>>> = Arc::new(Mutex::new(None));
+    let relay_ctx = egui_ctx.clone();
+
+    // Blocking relay wakes egui only when a real state-changing Bluetooth event arrives.
+    thread::Builder::new()
+        .name("ear-bt-relay".to_string())
+        .spawn(move || {
+            while let Ok(evt) = raw_rx.recv() {
+                let should_wake = !matches!(evt, BtEvent::Log(_));
+                if evt_tx.send(evt).is_err() {
+                    break;
+                }
+                if should_wake {
+                    if let Ok(guard) = relay_ctx.lock() {
+                        if let Some(ctx) = guard.as_ref() {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
+        })
+        .expect("failed to spawn Bluetooth event relay thread");
 
     thread::Builder::new()
         .name("ear-bt-worker".to_string())
-        .spawn(move || worker_loop(cmd_rx, evt_tx))
+        .spawn(move || worker_loop(cmd_rx, raw_tx))
         .expect("failed to spawn Bluetooth worker thread");
 
     BtHandle {
         tx: cmd_tx,
         rx: evt_rx,
+        egui_ctx,
     }
 }
 
@@ -742,10 +778,10 @@ impl WatcherSubscription {
             }))
             .map_err(|e| format!("watcher.Added failed: {e}"))?;
 
-        let tx_updated = tx.clone();
         let updated_token = watcher
             .Updated(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_updated.send(WatcherMsg::DevicesChanged);
+                // Ignore noisy property/RSSI updates; Added, Removed, and
+                // ConnectionStatusChanged already cover connect/disconnect events.
                 Ok(())
             }))
             .map_err(|e| format!("watcher.Updated failed: {e}"))?;

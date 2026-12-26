@@ -69,6 +69,10 @@ impl TrayHandle {
     pub fn try_recv(&self) -> Option<TrayEvent> {
         self.evt_rx.try_recv().ok()
     }
+
+    pub fn receiver(&self) -> &Receiver<TrayEvent> {
+        &self.evt_rx
+    }
 }
 
 #[cfg(windows)]

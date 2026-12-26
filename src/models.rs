@@ -617,5 +617,7 @@ mod tests {
         assert_eq!(guess_model_from_name("CMF Buds").map(|m| m.base), Some("B168"));
         assert_eq!(guess_model_from_name("Headphone Pro").map(|m| m.base), Some("B175"));
         assert_eq!(guess_model_from_name("Clip Pro").map(|m| m.base), Some("B189"));
+        assert_eq!(guess_model_from_name("NTAPP"), None);
+        assert_eq!(guess_model_from_name(""), None);
     }
 }

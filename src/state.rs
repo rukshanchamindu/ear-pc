@@ -111,6 +111,12 @@ impl DeviceState {
     pub fn apply_packet(&mut self, pkt: DecodedPacket) {
         match pkt {
             DecodedPacket::Battery(entries) => {
+                // Mirror ear-web's readBattery: any part omitted from the packet
+                // (e.g. closed charging case or offline bud) is now disconnected.
+                self.battery_left = None;
+                self.battery_right = None;
+                self.battery_case = None;
+                self.battery_stereo = None;
                 for entry in entries {
                     let level = BatteryLevel {
                         level: entry.level,
@@ -218,5 +224,95 @@ impl DeviceState {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::BatteryEntry;
+
+    #[test]
+    fn test_battery_clears_stale_case_and_offline_bud() {
+        let mut s = DeviceState::default();
+        // Open case with both buds and case present
+        s.apply_packet(DecodedPacket::Battery(vec![
+            BatteryEntry { id: 0x02, level: 95, charging: false },
+            BatteryEntry { id: 0x03, level: 90, charging: true },
+            BatteryEntry { id: 0x04, level: 80, charging: false },
+        ]));
+        assert_eq!(s.battery_left.as_ref().map(|b| b.level), Some(95));
+        assert_eq!(s.battery_right.as_ref().map(|b| (b.level, b.charging)), Some((90, true)));
+        assert_eq!(s.battery_case.as_ref().map(|b| b.level), Some(80));
+
+        // Close case: firmware omits 0x04 (and right bud goes offline)
+        s.apply_packet(DecodedPacket::Battery(vec![
+            BatteryEntry { id: 0x02, level: 94, charging: false },
+        ]));
+        assert_eq!(s.battery_left.as_ref().map(|b| (b.level, b.charging)), Some((94, false)));
+        assert!(s.battery_right.is_none());
+        assert!(s.battery_case.is_none());
+        assert!(s.battery_stereo.is_none());
+    }
+
+    #[test]
+    fn test_battery_stereo_and_empty_packet_clear_previous_slots() {
+        let mut s = DeviceState::default();
+        s.apply_packet(DecodedPacket::Battery(vec![
+            BatteryEntry { id: 0x02, level: 70, charging: false },
+            BatteryEntry { id: 0x04, level: 50, charging: true },
+        ]));
+        s.apply_packet(DecodedPacket::Battery(vec![
+            BatteryEntry { id: 0x06, level: 85, charging: false },
+        ]));
+        assert!(s.battery_left.is_none());
+        assert!(s.battery_right.is_none());
+        assert!(s.battery_case.is_none());
+        assert_eq!(s.battery_stereo.as_ref().map(|b| b.level), Some(85));
+
+        s.apply_packet(DecodedPacket::Battery(vec![]));
+        assert!(s.battery_stereo.is_none());
+    }
+
+    #[test]
+    fn test_anc_ignores_out_of_range_strength() {
+        let mut s = DeviceState::default();
+        s.apply_packet(DecodedPacket::Anc {
+            mode: Some(AncMode::On),
+            strength: Some(2),
+        });
+        assert_eq!(s.anc_mode, AncMode::On);
+        assert_eq!(s.anc_strength, 2);
+
+        s.apply_packet(DecodedPacket::Anc {
+            mode: None,
+            strength: Some(0),
+        });
+        assert_eq!(s.anc_strength, 2);
+
+        s.apply_packet(DecodedPacket::Anc {
+            mode: Some(AncMode::Transparency),
+            strength: Some(99),
+        });
+        assert_eq!(s.anc_mode, AncMode::Transparency);
+        assert_eq!(s.anc_strength, 2);
+    }
+
+    #[test]
+    fn test_unhandled_packet_logs_hex_and_caps_at_200() {
+        let mut s = DeviceState::default();
+        s.apply_packet(DecodedPacket::Unhandled {
+            command: 0xE002,
+            payload: vec![0x03, 0x02, 0x82, 0x03, 0x01, 0x04, 0x01],
+        });
+        assert_eq!(s.logs.len(), 1);
+        assert!(s.logs[0].contains("0xE002"));
+        assert!(s.logs[0].contains("03 02 82 03 01 04 01"));
+
+        for i in 0..250 {
+            s.push_log(format!("entry {i}"));
+        }
+        assert_eq!(s.logs.len(), 200);
+        assert_eq!(s.logs.last().map(String::as_str), Some("entry 249"));
     }
 }

@@ -88,6 +88,66 @@ struct PendingRing {
     label: &'static str,
 }
 
+pub fn format_tray_tooltip(state: &DeviceState) -> String {
+    match &state.status {
+        ConnectionStatus::Disconnected => "ear (pc)\nDisconnected".to_string(),
+        ConnectionStatus::Connecting => "ear (pc)\nConnecting...".to_string(),
+        ConnectionStatus::Error(_) => "ear (pc)\nConnection error".to_string(),
+        ConnectionStatus::Connected { device_name } => {
+            let model = find_model(&state.selected_model_base).or_else(|| MODELS.first());
+            let title = model
+                .map(|m| m.name)
+                .or_else(|| {
+                    let t = device_name.trim();
+                    if t.is_empty() || t.eq_ignore_ascii_case("NTAPP") {
+                        None
+                    } else {
+                        Some(t)
+                    }
+                })
+                .unwrap_or("ear (pc)");
+
+            let fmt_bat = |b: Option<&BatteryLevel>| -> String {
+                match b {
+                    Some(lvl) if lvl.charging => format!("{}%+", lvl.level),
+                    Some(lvl) => format!("{}%", lvl.level),
+                    None => "--".to_string(),
+                }
+            };
+
+            let battery_line = if let Some(stereo) = &state.battery_stereo {
+                format!("Battery: {}", fmt_bat(Some(stereo)))
+            } else {
+                let mut parts = Vec::with_capacity(3);
+                parts.push(format!("L: {}", fmt_bat(state.battery_left.as_ref())));
+                parts.push(format!("R: {}", fmt_bat(state.battery_right.as_ref())));
+                if let Some(case) = state.battery_case.as_ref() {
+                    parts.push(format!("C: {}", fmt_bat(Some(case))));
+                }
+                parts.join("  ")
+            };
+
+            let has_anc = model.map(|m| m.has_anc).unwrap_or(true);
+            if has_anc {
+                let anc_label = match state.anc_mode {
+                    AncMode::Off => "Off",
+                    AncMode::Transparency => "Transparency",
+                    AncMode::On => match state.anc_strength {
+                        1 => "High",
+                        2 => "Mid",
+                        3 => "Low",
+                        4 => "Adaptive",
+                        _ => "On",
+                    },
+                };
+                format!("{title}\n{battery_line}\nANC: {anc_label}")
+            } else {
+                format!("{title}\n{battery_line}")
+            }
+        }
+    }
+}
+
 pub struct EarApp {
     pub bt: BtHandle,
     pub state: DeviceState,
@@ -99,21 +159,25 @@ pub struct EarApp {
     pub eq_locked: bool,
     pub launch_at_startup: bool,
     pending_ring: Option<PendingRing>,
-    tray: TrayHandle,
-    tray_ctx_registered: bool,
+    tray: Option<TrayHandle>,
     last_tray_tooltip: String,
-    hidden_to_tray: bool,
-    was_minimized: bool,
-    pending_start_minimized: bool,
-    restore_grace_until: Option<Instant>,
+    launched_from_tray: bool,
+    exiting_to_tray: bool,
     last_auto_connect_attempt: Option<Instant>,
     style_configured: bool,
 }
 
 impl EarApp {
-    pub fn new(start_minimized: bool) -> Self {
+    pub fn new(launched_from_tray: bool, egui_ctx: egui::Context) -> Self {
         let bt = spawn_bt_worker();
-        let tray = TrayHandle::spawn();
+        bt.set_egui_ctx(egui_ctx.clone());
+        let tray = if launched_from_tray {
+            None
+        } else {
+            let t = TrayHandle::spawn();
+            t.set_egui_ctx(egui_ctx);
+            Some(t)
+        };
         let launch_at_startup = crate::startup::is_enabled();
         let mut state = DeviceState::default();
         if state.selected_model_base.is_empty() {
@@ -134,92 +198,31 @@ impl EarApp {
             launch_at_startup,
             pending_ring: None,
             tray,
-            tray_ctx_registered: false,
             last_tray_tooltip: String::new(),
-            hidden_to_tray: false,
-            was_minimized: false,
-            pending_start_minimized: start_minimized,
-            restore_grace_until: None,
+            launched_from_tray,
+            exiting_to_tray: false,
             last_auto_connect_attempt: None,
             style_configured: false,
         }
     }
 
-    fn build_tray_tooltip(&self) -> String {
-        match &self.state.status {
-            ConnectionStatus::Disconnected => "ear (pc)\nDisconnected".to_string(),
-            ConnectionStatus::Connecting => "ear (pc)\nConnecting...".to_string(),
-            ConnectionStatus::Error(_) => "ear (pc)\nConnection error".to_string(),
-            ConnectionStatus::Connected { device_name } => {
-                let model = self.current_model();
-                let title = model
-                    .map(|m| m.name)
-                    .or_else(|| {
-                        let t = device_name.trim();
-                        if t.is_empty() || t.eq_ignore_ascii_case("NTAPP") {
-                            None
-                        } else {
-                            Some(t)
-                        }
-                    })
-                    .unwrap_or("ear (pc)");
-
-                let fmt_bat = |b: Option<&BatteryLevel>| -> String {
-                    match b {
-                        Some(lvl) if lvl.charging => format!("{}%+", lvl.level),
-                        Some(lvl) => format!("{}%", lvl.level),
-                        None => "--".to_string(),
-                    }
-                };
-
-                let battery_line = if let Some(stereo) = &self.state.battery_stereo {
-                    format!("Battery: {}", fmt_bat(Some(stereo)))
-                } else {
-                    format!(
-                        "L: {}  R: {}  C: {}",
-                        fmt_bat(self.state.battery_left.as_ref()),
-                        fmt_bat(self.state.battery_right.as_ref()),
-                        fmt_bat(self.state.battery_case.as_ref()),
-                    )
-                };
-
-                let has_anc = model.map(|m| m.has_anc).unwrap_or(true);
-                if has_anc {
-                    let anc_label = match self.state.anc_mode {
-                        AncMode::Off => "Off",
-                        AncMode::Transparency => "Transparency",
-                        AncMode::On => match self.state.anc_strength {
-                            1 => "High",
-                            2 => "Mid",
-                            3 => "Low",
-                            4 => "Adaptive",
-                            _ => "On",
-                        },
-                    };
-                    format!("{title}\n{battery_line}\nANC: {anc_label}")
-                } else {
-                    format!("{title}\n{battery_line}")
-                }
-            }
-        }
-    }
-
     fn sync_tray(&mut self, ctx: &egui::Context) {
-        let tooltip = self.build_tray_tooltip();
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        let tooltip = format_tray_tooltip(&self.state);
         if tooltip != self.last_tray_tooltip {
             self.last_tray_tooltip = tooltip.clone();
-            self.tray.update_tooltip(tooltip);
+            tray.update_tooltip(tooltip);
         }
 
-        while let Some(ev) = self.tray.try_recv() {
+        while let Some(ev) = tray.try_recv() {
             match ev {
                 TrayEvent::Show => {
-                    self.hidden_to_tray = false;
-                    self.was_minimized = false;
-                    self.restore_grace_until = Some(Instant::now() + Duration::from_millis(600));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
                 }
                 TrayEvent::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1600,53 +1603,22 @@ impl EarApp {
 
 impl eframe::App for EarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.tray_ctx_registered {
-            self.tray.set_egui_ctx(ctx.clone());
-            self.tray_ctx_registered = true;
-        }
         self.configure_style(ctx);
         self.drain_events();
         self.sync_tray(ctx);
 
-        if self.pending_start_minimized {
-            self.pending_start_minimized = false;
-            self.hidden_to_tray = true;
-            self.was_minimized = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            crate::tray::trim_memory();
-            ctx.request_repaint_after(Duration::from_millis(1000));
-            return;
-        }
-
-        let grace_elapsed = self
-            .restore_grace_until
-            .map(|t| Instant::now() >= t)
-            .unwrap_or(true);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if !self.hidden_to_tray && minimized && grace_elapsed {
-            self.hidden_to_tray = true;
-            self.was_minimized = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            crate::tray::trim_memory();
-            ctx.request_repaint_after(Duration::from_millis(1000));
+        if minimized && !self.exiting_to_tray {
+            self.exiting_to_tray = true;
+            // Hand off to the zero-OpenGL tray host and exit this UI process cleanly
+            // so zero GPU/winit threads linger in the background.
+            if !self.launched_from_tray {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--minimized").spawn();
+                }
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
-        }
-        if self.hidden_to_tray || (self.was_minimized && grace_elapsed) {
-            ctx.request_repaint_after(Duration::from_millis(1000));
-            return;
-        }
-
-        if matches!(
-            self.state.status,
-            ConnectionStatus::Connected { .. } | ConnectionStatus::Connecting
-        ) {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        } else if matches!(self.state.status, ConnectionStatus::Disconnected)
-            && self.auto_connect
-            && !self.user_disconnected
-        {
-            // No Bluetooth polling here; just drain event-driven BtEvent::Devices updates.
-            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         // Top header bar
@@ -1929,5 +1901,73 @@ fn draw_eq_curve(painter: &Painter, rect: Rect, eq: [f32; 3]) {
     for p in [p0, p1, p2] {
         painter.circle_filled(p, 4.0, TEXT_PRIMARY);
         painter.circle_stroke(p, 4.0, Stroke::new(1.5_f32, ACCENT_RED));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tray_tooltip_disconnected_and_connecting() {
+        let mut s = DeviceState::default();
+        assert_eq!(format_tray_tooltip(&s), "ear (pc)\nDisconnected");
+        s.status = ConnectionStatus::Connecting;
+        assert_eq!(format_tray_tooltip(&s), "ear (pc)\nConnecting...");
+        s.status = ConnectionStatus::Error("timeout".to_string());
+        assert_eq!(format_tray_tooltip(&s), "ear (pc)\nConnection error");
+    }
+
+    #[test]
+    fn test_tray_tooltip_hides_closed_case_and_shows_charging() {
+        let mut s = DeviceState::default();
+        s.status = ConnectionStatus::Connected {
+            device_name: "NTAPP".to_string(),
+        };
+        s.selected_model_base = "B184".to_string(); // CMF Buds 2 Plus
+        s.anc_mode = AncMode::On;
+        s.anc_strength = 1; // High
+        s.battery_left = Some(BatteryLevel { level: 100, charging: true });
+        s.battery_right = Some(BatteryLevel { level: 95, charging: false });
+        s.battery_case = Some(BatteryLevel { level: 80, charging: false });
+
+        let open_case = format_tray_tooltip(&s);
+        assert!(open_case.starts_with("CMF Buds 2 Plus\n"), "got: {open_case}");
+        assert!(!open_case.contains("NTAPP"));
+        assert!(open_case.contains("L: 100%+"));
+        assert!(open_case.contains("R: 95%"));
+        assert!(open_case.contains("C: 80%"));
+        assert!(open_case.ends_with("ANC: High"));
+
+        // Case closed: omitted from battery packet -> hidden from tooltip
+        s.battery_case = None;
+        let closed_case = format_tray_tooltip(&s);
+        let bat_line = closed_case.lines().nth(1).unwrap_or("");
+        assert!(!bat_line.contains("C:"), "got battery line: {bat_line}");
+        assert!(bat_line.contains("L: 100%+"));
+        assert!(bat_line.contains("R: 95%"));
+    }
+
+    #[test]
+    fn test_tray_tooltip_stereo_and_no_anc_model() {
+        let mut s = DeviceState::default();
+        s.status = ConnectionStatus::Connected {
+            device_name: "Nothing Headphone (1)".to_string(),
+        };
+        s.selected_model_base = "B170".to_string();
+        s.battery_stereo = Some(BatteryLevel { level: 85, charging: false });
+        s.anc_mode = AncMode::Transparency;
+        let hp = format_tray_tooltip(&s);
+        assert!(hp.contains("Battery: 85%"));
+        assert!(!hp.contains("L:"));
+        assert!(hp.ends_with("ANC: Transparency"));
+
+        // Ear (Stick) has no ANC
+        s.selected_model_base = "B157".to_string();
+        s.battery_stereo = None;
+        s.battery_left = Some(BatteryLevel { level: 60, charging: false });
+        let stick = format_tray_tooltip(&s);
+        assert!(!stick.contains("ANC:"));
+        assert!(stick.contains("Ear (Stick)"));
     }
 }
