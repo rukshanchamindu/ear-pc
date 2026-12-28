@@ -4,9 +4,11 @@ mod app;
 mod bluetooth;
 mod models;
 mod protocol;
+mod settings_store;
 mod startup;
 mod state;
 mod tray;
+mod ui;
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -62,6 +64,7 @@ fn run_tray_host() {
     let mut last_auto_connect_attempt: Option<Instant> = None;
     let mut ui_child: Option<Child> = None;
 
+    let settings = settings_store::load();
     let _ = bt.tx.send(BtCommand::Scan);
 
     loop {
@@ -130,7 +133,10 @@ fn run_tray_host() {
                     state.status = status;
                 }
                 Ok(BtEvent::Devices(list)) => {
-                    if !ui_active && matches!(state.status, ConnectionStatus::Disconnected) {
+                    if !ui_active
+                        && settings.auto_connect
+                        && matches!(state.status, ConnectionStatus::Disconnected)
+                    {
                         let cooldown_ok = last_auto_connect_attempt
                             .map(|t| t.elapsed() > Duration::from_secs(10))
                             .unwrap_or(true);

@@ -1,6 +1,6 @@
 [package]
 name = "ear-pc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Native Rust desktop companion app for Nothing and CMF audio devices (ported from radiance-project/ear-web)"
 license = "GPL-3.0-only"
@@ -9,6 +9,7 @@ license = "GPL-3.0-only"
 eframe = "0.29"
 egui = "0.29"
 crossbeam-channel = "0.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
