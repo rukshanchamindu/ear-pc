@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/rukshanchamindu/ear-pc/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+
+### Features
+
+* draft releases and low charging case battery alert ([7040259](https://github.com/rukshanchamindu/ear-pc/commit/70402591a8074dc6be08a82f32432ebd2995332f))
+
+
+### Bug Fixes
+
+* relaunch app automatically after silent installer update ([273b961](https://github.com/rukshanchamindu/ear-pc/commit/273b96159be2f69a95b08b62fa1eaf35e4cb138e))
+
 ## [0.4.0](https://github.com/rukshanchamindu/ear-pc/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
