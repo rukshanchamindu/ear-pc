@@ -1,7 +1,9 @@
 name: Release Please
 
 on:
-  push:
+  workflow_dispatch:
+  pull_request:
+    types: [closed]
     branches:
       - main
 
@@ -11,7 +13,12 @@ permissions:
 
 jobs:
   release-please:
-    name: Update Release PR
+    name: Update or Finalize Release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.merged == true &&
+       startsWith(github.event.pull_request.head.ref, 'release-please--'))
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -33,7 +40,7 @@ jobs:
       - name: Checkout release commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -53,7 +60,7 @@ jobs:
       - name: Checkout release commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -91,7 +98,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.release-please.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           name: ear (pc) v${{ needs.release-please.outputs.version }}
           draft: false
           files: |
