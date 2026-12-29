@@ -22,6 +22,9 @@ use crate::ui::theme::{
     TEXT_PRIMARY,
 };
 use crate::ui::views;
+use crate::updater::{
+    spawn_check, spawn_download_and_install, ReleaseInfo, UpdateStatus,
+};
 
 pub use crate::ui::theme::nothing_visuals;
 
@@ -136,6 +139,9 @@ pub struct EarApp {
     pub pending_ring: Option<PendingRing>,
     pub pending_eq: Option<PendingEq>,
     pub assets: DeviceAssets,
+    pub update_status: UpdateStatus,
+    update_check_rx: Option<crossbeam_channel::Receiver<Result<Option<ReleaseInfo>, String>>>,
+    update_install_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     tray: Option<TrayHandle>,
     last_tray_tooltip: String,
     launched_from_tray: bool,
@@ -179,6 +185,9 @@ impl EarApp {
             pending_ring: None,
             pending_eq: None,
             assets: DeviceAssets::default(),
+            update_status: UpdateStatus::Idle,
+            update_check_rx: None,
+            update_install_rx: None,
             tray,
             last_tray_tooltip: String::new(),
             launched_from_tray,
@@ -197,6 +206,55 @@ impl EarApp {
             command: pair.0,
             payload: pair.1,
         });
+    }
+
+    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Installing
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        self.update_check_rx = Some(spawn_check(ctx.clone()));
+    }
+
+    pub fn install_update(&mut self, info: ReleaseInfo, ctx: &egui::Context) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Downloading | UpdateStatus::Installing
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Downloading;
+        self.update_install_rx = Some(spawn_download_and_install(info, ctx.clone()));
+    }
+
+    fn drain_update_events(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.update_check_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.update_check_rx = None;
+                self.update_status = match res {
+                    Ok(Some(info)) => UpdateStatus::Available(info),
+                    Ok(None) => UpdateStatus::UpToDate,
+                    Err(err) => UpdateStatus::Error(err),
+                };
+            }
+        }
+        if let Some(rx) = self.update_install_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.update_install_rx = None;
+                match res {
+                    Ok(()) => {
+                        self.update_status = UpdateStatus::Installing;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(err) => {
+                        self.update_status = UpdateStatus::Error(err);
+                    }
+                }
+            }
+        }
     }
 
     pub fn save_settings(&self) {
@@ -578,6 +636,7 @@ impl eframe::App for EarApp {
         }
 
         self.drain_events();
+        self.drain_update_events(ctx);
         self.sync_tray(ctx);
 
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));

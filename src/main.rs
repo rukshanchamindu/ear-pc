@@ -9,6 +9,7 @@ mod startup;
 mod state;
 mod tray;
 mod ui;
+mod updater;
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -29,12 +30,17 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ear (pc)")
+        .with_inner_size([980.0, 700.0])
+        .with_min_inner_size([760.0, 560.0])
+        .with_minimize_button(true);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ear (pc)")
-            .with_inner_size([980.0, 700.0])
-            .with_min_inner_size([760.0, 560.0])
-            .with_minimize_button(true),
+        viewport,
         ..Default::default()
     };
 
@@ -49,6 +55,18 @@ fn main() -> eframe::Result<()> {
             )))
         }),
     )
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/ear-pc-icon.png");
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
 }
 
 /// Pure Win32 tray host with NO `eframe`, NO `winit`, and NO OpenGL context.

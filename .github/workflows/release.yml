@@ -28,7 +28,7 @@ jobs:
         run: cargo test --locked
 
   build-windows:
-    name: Build Windows Release (x86_64)
+    name: Build Windows Release & Installer (x86_64)
     needs: test
     runs-on: windows-latest
 
@@ -45,13 +45,41 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Package release asset and SHA-256 checksum
+      - name: Resolve version
+        id: meta
         shell: pwsh
         run: |
+          $ref = "${{ github.ref_name }}"
+          if ($ref -match '^v(.+)$') {
+            $ver = $Matches[1]
+          } else {
+            $cargo = Get-Content Cargo.toml -Raw
+            $ver = if ($cargo -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.0.0" }
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\ear-pc.iss"
+
+      - name: Package portable binary and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $portable = "ear-pc-v$ver-portable-x86_64.exe"
+          $setup = "ear-pc-v$ver-setup-x86_64.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/ear-pc.exe dist/ear-pc-windows-x86_64.exe
-          $hash = (Get-FileHash dist/ear-pc-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  ear-pc-windows-x86_64.exe" | Out-File -FilePath dist/ear-pc-windows-x86_64.exe.sha256 -Encoding ascii
+          Copy-Item target/release/ear-pc.exe "dist/$portable"
+          foreach ($file in @($portable, $setup)) {
+            $path = "dist/$file"
+            $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File -FilePath "$path.sha256" -Encoding ascii
+          }
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -63,7 +91,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: ear (pc) v${{ steps.meta.outputs.version }}
           generate_release_notes: true
           files: |
-            dist/ear-pc-windows-x86_64.exe
-            dist/ear-pc-windows-x86_64.exe.sha256
+            dist/ear-pc-v${{ steps.meta.outputs.version }}-portable-x86_64.exe
+            dist/ear-pc-v${{ steps.meta.outputs.version }}-portable-x86_64.exe.sha256
+            dist/ear-pc-v${{ steps.meta.outputs.version }}-setup-x86_64.exe
+            dist/ear-pc-v${{ steps.meta.outputs.version }}-setup-x86_64.exe.sha256

@@ -1,0 +1,27 @@
+name: Device support request
+description: Request support or report wrong detection for a Nothing / CMF device
+title: "feat: support "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Device name shown in Windows Bluetooth settings
+      placeholder: "e.g. CMF Buds 2 Plus"
+    validations:
+      required: true
+  - type: input
+    id: detected
+    attributes:
+      label: What does ear (pc) currently detect it as?
+      placeholder: "e.g. Nothing Ear (B171) or not detected"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Protocol logs (optional)
+      description: Enable protocol logs in Settings and paste any Unhandled cmd hex lines or firmware output.
+      render: text
+    validations:
+      required: false
