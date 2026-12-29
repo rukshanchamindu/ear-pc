@@ -6,6 +6,7 @@
       "include-component-in-tag": false,
       "include-v-in-tag": true,
       "draft": true,
+      "pull-request-title-pattern": "Release v${version}",
       "changelog-path": "CHANGELOG.md",
       "bump-minor-pre-major": true,
       "extra-files": [
