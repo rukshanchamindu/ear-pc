@@ -40,8 +40,7 @@ ear-pc/
 └── .github/
     └── workflows/
         ├── ci.yml           # Runs cargo test --locked on push/PR
-        ├── release-please.yml # Opens/updates Release PRs from Conventional Commits
-        └── release.yml      # Test-gated Windows portable + installer release build
+        └── release.yml      # Button-driven bump, test, build & Windows release
 ```
 
 ## Local Development
@@ -74,19 +73,15 @@ To build the Windows installer locally (requires Inno Setup 6):
 - **Add unit tests** for protocol parsing, state transitions, model detection, settings parsing, and encoding helpers.
 - **Respect the GPL-3.0 license:** see [LICENSE](LICENSE) and [README.md](README.md).
 
-## Commit Messages & Automated Releases
+## Workflows & Releases
 
-This repository uses **Release Please** (`.github/workflows/release-please.yml`) to automate version bumps and `CHANGELOG.md` from [Conventional Commits](https://www.conventionalcommits.org/):
+- **CI (`.github/workflows/ci.yml`):** runs `cargo test --locked` on every push to `main` and every pull request.
+- **Release (`.github/workflows/release.yml`):** click **Actions -> Release -> Run workflow**, choose `patch`, `minor`, `major`, or `custom`, and GitHub will:
+  1. Run `cargo test --locked` on Windows.
+  2. Bump `Cargo.toml`, `Cargo.lock`, and `installer/ear-pc.iss`, commit, and tag `vX.Y.Z`.
+  3. Build and publish `ear-pc-vX.Y.Z-portable-x86_64.exe` and `ear-pc-vX.Y.Z-setup-x86_64.exe` (+ `.sha256`).
 
-- `fix: ...` — bug fix (**patch** bump, e.g. `0.2.0` → `0.2.1`)
-- `feat: ...` — new feature (**minor** bump, e.g. `0.2.0` → `0.3.0`)
-- `feat!: ...` — breaking change (**major** bump)
-- `docs: ...`, `chore: ...`, `test: ...`, `refactor: ...` — no release bump by default
-
-Do **not** manually edit versions in `Cargo.toml`, `Cargo.lock`, or `installer/ear-pc.iss` unless specifically fixing release metadata. Merging the automated Release PR creates the `vX.Y.Z` tag and triggers `release.yml`, which runs tests and publishes:
-
-- `ear-pc-vX.Y.Z-portable-x86_64.exe` (+ `.sha256`)
-- `ear-pc-vX.Y.Z-setup-x86_64.exe` (+ `.sha256`)
+Do **not** manually edit versions in `Cargo.toml`, `Cargo.lock`, or `installer/ear-pc.iss` unless needed for a manual tag release.
 
 ## Submitting a Pull Request
 

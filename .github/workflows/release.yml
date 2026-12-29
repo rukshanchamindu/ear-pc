@@ -1,10 +1,26 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Custom version (only used when bump is 'custom', e.g. 1.0.0)"
+        required: false
+        type: string
+        default: ""
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -27,14 +43,84 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
 
-  build-windows:
-    name: Build Windows Release & Installer (x86_64)
+  prepare:
+    name: Bump Version & Tag
     needs: test
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      ref: ${{ steps.ver.outputs.ref }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version & update files
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${{ github.ref_name }}"
+            VER="${TAG#v}"
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "ref=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CURRENT=$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          BUMP="${{ inputs.bump }}"
+
+          if [[ "$BUMP" == "custom" ]]; then
+            NEXT="${{ inputs.custom_version }}"
+            NEXT="${NEXT#v}"
+            if [[ ! "$NEXT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid custom_version: '$NEXT' (expected X.Y.Z)" >&2
+              exit 1
+            fi
+          elif [[ "$BUMP" == "major" ]]; then
+            NEXT="$((MAJOR + 1)).0.0"
+          elif [[ "$BUMP" == "minor" ]]; then
+            NEXT="$MAJOR.$((MINOR + 1)).0"
+          else
+            NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
+
+          TAG="v$NEXT"
+          echo "Bumping $CURRENT -> $NEXT ($TAG)"
+
+          sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$NEXT\"/" Cargo.toml
+          sed -i -E "/^name = \"ear-pc\"/{n;s/^version = \"[^\"]+\"/version = \"$NEXT\"/;}" Cargo.lock
+          sed -i -E "s/#define AppVersion \"[^\"]+\"/#define AppVersion \"$NEXT\"/" installer/ear-pc.iss
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock installer/ear-pc.iss
+          git commit -m "chore: release $TAG"
+          git tag "$TAG"
+          git push origin HEAD:main
+          git push origin "$TAG"
+
+          SHA=$(git rev-parse HEAD)
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=$SHA" >> "$GITHUB_OUTPUT"
+
+  build-and-publish:
+    name: Build & Publish Release (Windows)
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,19 +131,6 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Resolve version
-        id: meta
-        shell: pwsh
-        run: |
-          $ref = "${{ github.ref_name }}"
-          if ($ref -match '^v(.+)$') {
-            $ver = $Matches[1]
-          } else {
-            $cargo = Get-Content Cargo.toml -Raw
-            $ver = if ($cargo -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.0.0" }
-          }
-          "version=$ver" >> $env:GITHUB_OUTPUT
-
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
@@ -65,12 +138,12 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\ear-pc.iss"
+          & $iscc "/DAppVersion=${{ needs.prepare.outputs.version }}" "installer\ear-pc.iss"
 
       - name: Package portable binary and SHA-256 checksums
         shell: pwsh
         run: |
-          $ver = "${{ steps.meta.outputs.version }}"
+          $ver = "${{ needs.prepare.outputs.version }}"
           $portable = "ear-pc-v$ver-portable-x86_64.exe"
           $setup = "ear-pc-v$ver-setup-x86_64.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -84,17 +157,19 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ear-pc-windows-x86_64
+          name: ear-pc-v${{ needs.prepare.outputs.version }}-x86_64
           path: dist/*
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create & publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: ear (pc) v${{ steps.meta.outputs.version }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.ref }}
+          name: ear (pc) ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
+          draft: false
           files: |
-            dist/ear-pc-v${{ steps.meta.outputs.version }}-portable-x86_64.exe
-            dist/ear-pc-v${{ steps.meta.outputs.version }}-portable-x86_64.exe.sha256
-            dist/ear-pc-v${{ steps.meta.outputs.version }}-setup-x86_64.exe
-            dist/ear-pc-v${{ steps.meta.outputs.version }}-setup-x86_64.exe.sha256
+            dist/ear-pc-v${{ needs.prepare.outputs.version }}-portable-x86_64.exe
+            dist/ear-pc-v${{ needs.prepare.outputs.version }}-portable-x86_64.exe.sha256
+            dist/ear-pc-v${{ needs.prepare.outputs.version }}-setup-x86_64.exe
+            dist/ear-pc-v${{ needs.prepare.outputs.version }}-setup-x86_64.exe.sha256
