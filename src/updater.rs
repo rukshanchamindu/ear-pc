@@ -33,7 +33,9 @@ pub enum UpdateStatus {
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let s = raw.trim().trim_start_matches(['v', 'V']);
+    let s = raw.trim();
+    let s = s.strip_prefix("ear-pc-").unwrap_or(s);
+    let s = s.trim_start_matches(['v', 'V']);
     let core = s.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
@@ -275,6 +277,7 @@ mod tests {
     #[test]
     fn test_parse_semver_and_compare() {
         assert_eq!(parse_semver("0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_semver("ear-pc-v0.3.0"), Some((0, 3, 0)));
         assert_eq!(parse_semver("v1.10.3"), Some((1, 10, 3)));
         assert_eq!(parse_semver("v0.2.1-beta.1"), Some((0, 2, 1)));
         assert_eq!(parse_semver("1.2"), Some((1, 2, 0)));

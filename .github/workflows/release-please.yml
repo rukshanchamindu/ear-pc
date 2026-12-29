@@ -13,9 +13,87 @@ jobs:
   release-please:
     name: Update Release PR
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  test:
+    name: Run Unit Tests (Windows)
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+  build-and-upload:
+    name: Build & Attach Release Assets (Windows)
+    needs: [release-please, test]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=${{ needs.release-please.outputs.version }}" "installer\ear-pc.iss"
+
+      - name: Package portable binary and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.release-please.outputs.version }}"
+          $portable = "ear-pc-v$ver-portable-x86_64.exe"
+          $setup = "ear-pc-v$ver-setup-x86_64.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/ear-pc.exe "dist/$portable"
+          foreach ($file in @($portable, $setup)) {
+            $path = "dist/$file"
+            $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File -FilePath "$path.sha256" -Encoding ascii
+          }
+
+      - name: Attach assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.release-please.outputs.tag_name }}
+          name: ear (pc) v${{ needs.release-please.outputs.version }}
+          files: |
+            dist/ear-pc-v${{ needs.release-please.outputs.version }}-portable-x86_64.exe
+            dist/ear-pc-v${{ needs.release-please.outputs.version }}-portable-x86_64.exe.sha256
+            dist/ear-pc-v${{ needs.release-please.outputs.version }}-setup-x86_64.exe
+            dist/ear-pc-v${{ needs.release-please.outputs.version }}-setup-x86_64.exe.sha256
