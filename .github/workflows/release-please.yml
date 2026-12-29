@@ -92,6 +92,7 @@ jobs:
         with:
           tag_name: ${{ needs.release-please.outputs.tag_name }}
           name: ear (pc) v${{ needs.release-please.outputs.version }}
+          draft: false
           files: |
             dist/ear-pc-v${{ needs.release-please.outputs.version }}-portable-x86_64.exe
             dist/ear-pc-v${{ needs.release-please.outputs.version }}-portable-x86_64.exe.sha256

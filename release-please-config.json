@@ -5,6 +5,7 @@
       "package-name": "ear-pc",
       "include-component-in-tag": false,
       "include-v-in-tag": true,
+      "draft": true,
       "changelog-path": "CHANGELOG.md",
       "bump-minor-pre-major": true,
       "extra-files": [

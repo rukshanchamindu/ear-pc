@@ -77,6 +77,50 @@ pub fn render(app: &mut EarApp, ui: &mut Ui) {
                     }
                 }
             }
+
+            ui.separator();
+            ui.add_space(4.0);
+
+            if setting_row(
+                ui,
+                "Low case battery alert",
+                "Sends one Windows notification when the charging case drops below your threshold.",
+                &mut app.case_low_notify,
+            )
+            .is_some()
+            {
+                app.case_alert.reset();
+                app.save_settings();
+            }
+
+            if app.case_low_notify {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("THRESHOLD")
+                            .font(FontId::monospace(10.0))
+                            .color(TEXT_MUTED),
+                    );
+                    let resp = ui.add(
+                        egui::Slider::new(
+                            &mut app.case_low_threshold,
+                            crate::settings_store::MIN_CASE_LOW_THRESHOLD
+                                ..=crate::settings_store::MAX_CASE_LOW_THRESHOLD,
+                        )
+                        .step_by(5.0)
+                        .show_value(false),
+                    );
+                    ui.label(
+                        RichText::new(format!("{}%", app.case_low_threshold))
+                            .font(FontId::monospace(11.5))
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        app.case_alert.reset();
+                        app.save_settings();
+                    }
+                });
+            }
         });
 
         ui.add_space(GRID_GAP);

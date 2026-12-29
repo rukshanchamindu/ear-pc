@@ -27,6 +27,8 @@ pub struct TrayHandle {
     #[cfg(windows)]
     pending_tooltip: Arc<Mutex<Option<String>>>,
     #[cfg(windows)]
+    pending_notification: Arc<Mutex<Option<(String, String)>>>,
+    #[cfg(windows)]
     egui_ctx: Arc<Mutex<Option<egui::Context>>>,
 }
 
@@ -66,6 +68,13 @@ impl TrayHandle {
         win32::post_tooltip_update(&self.hwnd, &self.pending_tooltip, text);
     }
 
+    pub fn show_notification(&self, title: String, body: String) {
+        #[cfg(windows)]
+        win32::post_notification(&self.hwnd, &self.pending_notification, title, body);
+        #[cfg(not(windows))]
+        let _ = (title, body);
+    }
+
     pub fn try_recv(&self) -> Option<TrayEvent> {
         self.evt_rx.try_recv().ok()
     }
@@ -98,8 +107,8 @@ mod win32 {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-        NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD,
+        NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -118,6 +127,7 @@ mod win32 {
     const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
     const WM_UPDATE_TOOLTIP: u32 = WM_APP + 11;
     const WM_QUIT_TRAY: u32 = WM_APP + 12;
+    const WM_SHOW_NOTIFY: u32 = WM_APP + 13;
 
     const MENU_OPEN_ID: u32 = 1001;
     const MENU_QUIT_ID: u32 = 1002;
@@ -125,6 +135,7 @@ mod win32 {
     struct TrayContext {
         evt_tx: Sender<TrayEvent>,
         pending_tooltip: Arc<Mutex<Option<String>>>,
+        pending_notification: Arc<Mutex<Option<(String, String)>>>,
         egui_ctx: Arc<Mutex<Option<egui::Context>>>,
         icon: HICON,
         owns_icon: bool,
@@ -134,21 +145,42 @@ mod win32 {
         let (evt_tx, evt_rx) = unbounded::<TrayEvent>();
         let hwnd_atomic = Arc::new(AtomicIsize::new(0));
         let pending_tooltip = Arc::new(Mutex::new(Some("ear (pc)\nDisconnected".to_string())));
+        let pending_notification = Arc::new(Mutex::new(None));
         let egui_ctx = Arc::new(Mutex::new(None));
 
         let hwnd_thread = hwnd_atomic.clone();
         let pending_thread = pending_tooltip.clone();
+        let notif_thread = pending_notification.clone();
         let ctx_thread = egui_ctx.clone();
         let _ = thread::Builder::new()
             .name("ear-tray".to_string())
-            .spawn(move || tray_thread(evt_tx, hwnd_thread, pending_thread, ctx_thread));
+            .spawn(move || tray_thread(evt_tx, hwnd_thread, pending_thread, notif_thread, ctx_thread));
 
         TrayHandle {
             evt_rx,
             last_tooltip: Mutex::new(String::new()),
             hwnd: hwnd_atomic,
             pending_tooltip,
+            pending_notification,
             egui_ctx,
+        }
+    }
+
+    pub fn post_notification(
+        hwnd_atomic: &Arc<AtomicIsize>,
+        pending_notification: &Arc<Mutex<Option<(String, String)>>>,
+        title: String,
+        body: String,
+    ) {
+        if let Ok(mut slot) = pending_notification.lock() {
+            *slot = Some((title, body));
+        }
+        let raw = hwnd_atomic.load(Ordering::Acquire);
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_SHOW_NOTIFY, WPARAM(0), LPARAM(0));
+            }
         }
     }
 
@@ -183,6 +215,7 @@ mod win32 {
         evt_tx: Sender<TrayEvent>,
         hwnd_atomic: Arc<AtomicIsize>,
         pending_tooltip: Arc<Mutex<Option<String>>>,
+        pending_notification: Arc<Mutex<Option<(String, String)>>>,
         egui_ctx: Arc<Mutex<Option<egui::Context>>>,
     ) {
         unsafe {
@@ -227,6 +260,7 @@ mod win32 {
             let ctx = Box::new(TrayContext {
                 evt_tx,
                 pending_tooltip: pending_tooltip.clone(),
+                pending_notification,
                 egui_ctx,
                 icon,
                 owns_icon,
@@ -266,6 +300,13 @@ mod win32 {
                 let _ = DestroyIcon(recovered.icon);
             }
             drop(recovered);
+        }
+    }
+
+    fn write_utf16_buf(dst: &mut [u16], text: &str) {
+        let max_chars = dst.len().saturating_sub(1);
+        for (i, unit) in text.encode_utf16().take(max_chars).enumerate() {
+            dst[i] = unit;
         }
     }
 
@@ -317,6 +358,26 @@ mod win32 {
                     let next_tip = ctx.pending_tooltip.lock().ok().and_then(|mut s| s.take());
                     if let Some(tip) = next_tip {
                         let nid = build_notify_icon_data(hwnd, ctx.icon, &tip);
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_SHOW_NOTIFY => {
+                if !ctx_ptr.is_null() {
+                    let ctx = &*ctx_ptr;
+                    let next = ctx.pending_notification.lock().ok().and_then(|mut s| s.take());
+                    if let Some((title, body)) = next {
+                        let mut nid = NOTIFYICONDATAW {
+                            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                            hWnd: hwnd,
+                            uID: TRAY_UID,
+                            uFlags: NIF_INFO,
+                            dwInfoFlags: NIIF_WARNING,
+                            ..Default::default()
+                        };
+                        write_utf16_buf(&mut nid.szInfoTitle, &title);
+                        write_utf16_buf(&mut nid.szInfo, &body);
                         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
                     }
                 }

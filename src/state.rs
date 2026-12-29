@@ -227,6 +227,42 @@ impl DeviceState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CaseBatteryAlert {
+    notified: bool,
+}
+
+impl CaseBatteryAlert {
+    /// Returns `Some(level)` once when the charging case drops to or below `threshold`
+    /// while not charging. Resets only after the case starts charging or rises at least
+    /// 10 percentage points above `threshold` (hysteresis prevents notification spam).
+    pub fn check(
+        &mut self,
+        case: Option<&BatteryLevel>,
+        enabled: bool,
+        threshold: u8,
+    ) -> Option<u8> {
+        if !enabled {
+            return None;
+        }
+        let case = case?;
+        if case.charging || case.level > threshold.saturating_add(10) {
+            self.notified = false;
+            return None;
+        }
+        if case.level <= threshold && !self.notified {
+            self.notified = true;
+            return Some(case.level);
+        }
+        None
+    }
+
+    /// Clears the latch when the user changes the threshold or disconnects.
+    pub fn reset(&mut self) {
+        self.notified = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +350,32 @@ mod tests {
         }
         assert_eq!(s.logs.len(), 200);
         assert_eq!(s.logs.last().map(String::as_str), Some("entry 249"));
+    }
+
+    #[test]
+    fn test_case_battery_alert_hysteresis_prevents_spam() {
+        let mut alert = CaseBatteryAlert::default();
+        let bat = |level: u8, charging: bool| BatteryLevel { level, charging };
+
+        // Above threshold: no alert
+        assert_eq!(alert.check(Some(&bat(45, false)), true, 30), None);
+        // Drops to threshold: fires once
+        assert_eq!(alert.check(Some(&bat(30, false)), true, 30), Some(30));
+        // Drops further: does NOT spam
+        assert_eq!(alert.check(Some(&bat(29, false)), true, 30), None);
+        assert_eq!(alert.check(Some(&bat(20, false)), true, 30), None);
+        // Bounces just above threshold (within +10 hysteresis): still does NOT re-arm
+        assert_eq!(alert.check(Some(&bat(32, false)), true, 30), None);
+        assert_eq!(alert.check(Some(&bat(28, false)), true, 30), None);
+        // Case starts charging: resets latch
+        assert_eq!(alert.check(Some(&bat(28, true)), true, 30), None);
+        // Unplugged while still low: notifies again once
+        assert_eq!(alert.check(Some(&bat(28, false)), true, 30), Some(28));
+        // Charged above threshold + 10: resets latch
+        assert_eq!(alert.check(Some(&bat(45, false)), true, 30), None);
+        assert_eq!(alert.check(Some(&bat(25, false)), true, 30), Some(25));
+        // Disabled setting: never notifies
+        alert.reset();
+        assert_eq!(alert.check(Some(&bat(10, false)), false, 30), None);
     }
 }
