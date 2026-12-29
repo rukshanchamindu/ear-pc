@@ -72,7 +72,12 @@ jobs:
             exit 0
           fi
 
-          CURRENT=$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1 || true)
+          if [[ -n "$LATEST_TAG" ]]; then
+            CURRENT="${LATEST_TAG#v}"
+          else
+            CURRENT=$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          fi
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
           BUMP="${{ inputs.bump }}"
 
@@ -98,18 +103,15 @@ jobs:
           sed -i -E "/^name = \"ear-pc\"/{n;s/^version = \"[^\"]+\"/version = \"$NEXT\"/;}" Cargo.lock
           sed -i -E "s/#define AppVersion \"[^\"]+\"/#define AppVersion \"$NEXT\"/" installer/ear-pc.iss
 
+          # Push only the version tag (main stays protected by branch protection rules).
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock installer/ear-pc.iss
-          git commit -m "chore: release $TAG"
           git tag "$TAG"
-          git push origin HEAD:main
           git push origin "$TAG"
 
-          SHA=$(git rev-parse HEAD)
           echo "version=$NEXT" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "ref=$SHA" >> "$GITHUB_OUTPUT"
+          echo "ref=${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
   build-and-publish:
     name: Build & Publish Release (Windows)
@@ -127,6 +129,14 @@ jobs:
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Stamp release version into build files
+        shell: bash
+        run: |
+          NEXT="${{ needs.prepare.outputs.version }}"
+          sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$NEXT\"/" Cargo.toml
+          sed -i -E "/^name = \"ear-pc\"/{n;s/^version = \"[^\"]+\"/version = \"$NEXT\"/;}" Cargo.lock
+          sed -i -E "s/#define AppVersion \"[^\"]+\"/#define AppVersion \"$NEXT\"/" installer/ear-pc.iss
 
       - name: Build release binary
         run: cargo build --release --locked
