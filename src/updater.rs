@@ -234,15 +234,26 @@ Invoke-WebRequest -Uri '{url}' -OutFile '{dest}' -Headers @{{ 'User-Agent' = 'ea
     );
     powershell_hidden(&dl_script)?;
 
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
+
     if info.is_installer {
-        Command::new(&dest)
-            .args(["/SILENT", "/CLOSEAPPLICATIONS"])
+        // Wait for the silent installer to finish, then relaunch the updated app.
+        let install_script = format!(
+            r#"Start-Sleep -Milliseconds 600
+Start-Process -FilePath '{installer}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS' -Wait
+Remove-Item -Path '{installer}' -Force -ErrorAction SilentlyContinue
+if (Test-Path '{app}') {{ Start-Process -FilePath '{app}' }}"#,
+            installer = ps_escape(&dest.display().to_string()),
+            app = ps_escape(&current_exe.display().to_string()),
+        );
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &install_script])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+            .map_err(|e| format!("Failed to launch installer helper: {e}"))?;
         Ok(())
     } else {
-        let current_exe =
-            std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
         let swap_script = format!(
             r#"Start-Sleep -Milliseconds 1500
 Copy-Item -Path '{src}' -Destination '{dst}' -Force
