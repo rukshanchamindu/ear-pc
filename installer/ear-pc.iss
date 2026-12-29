@@ -2,7 +2,7 @@
 ; Per-user installation (no admin/UAC prompt required).
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0" ; x-release-please-version
+  #define AppVersion "0.5.0" ; x-release-please-version
 #endif
 
 #ifndef SourceExe
