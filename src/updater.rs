@@ -33,7 +33,9 @@ pub enum UpdateStatus {
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let s = raw.trim().trim_start_matches(['v', 'V']);
+    let s = raw.trim();
+    let s = s.strip_prefix("ear-pc-").unwrap_or(s);
+    let s = s.trim_start_matches(['v', 'V']);
     let core = s.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
@@ -232,15 +234,26 @@ Invoke-WebRequest -Uri '{url}' -OutFile '{dest}' -Headers @{{ 'User-Agent' = 'ea
     );
     powershell_hidden(&dl_script)?;
 
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
+
     if info.is_installer {
-        Command::new(&dest)
-            .args(["/SILENT", "/CLOSEAPPLICATIONS"])
+        // Wait for the silent installer to finish, then relaunch the updated app.
+        let install_script = format!(
+            r#"Start-Sleep -Milliseconds 600
+Start-Process -FilePath '{installer}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS' -Wait
+Remove-Item -Path '{installer}' -Force -ErrorAction SilentlyContinue
+if (Test-Path '{app}') {{ Start-Process -FilePath '{app}' }}"#,
+            installer = ps_escape(&dest.display().to_string()),
+            app = ps_escape(&current_exe.display().to_string()),
+        );
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &install_script])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+            .map_err(|e| format!("Failed to launch installer helper: {e}"))?;
         Ok(())
     } else {
-        let current_exe =
-            std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
         let swap_script = format!(
             r#"Start-Sleep -Milliseconds 1500
 Copy-Item -Path '{src}' -Destination '{dst}' -Force
@@ -275,6 +288,7 @@ mod tests {
     #[test]
     fn test_parse_semver_and_compare() {
         assert_eq!(parse_semver("0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_semver("ear-pc-v0.3.0"), Some((0, 3, 0)));
         assert_eq!(parse_semver("v1.10.3"), Some((1, 10, 3)));
         assert_eq!(parse_semver("v0.2.1-beta.1"), Some((0, 2, 1)));
         assert_eq!(parse_semver("1.2"), Some((1, 2, 0)));

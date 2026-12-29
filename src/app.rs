@@ -14,7 +14,7 @@ use crate::protocol::{
     cmd_read_spatial, cmd_ring, cmd_set_advanced_eq, cmd_set_custom_eq, cmd_set_eq,
     cmd_set_listening_mode, AncMode,
 };
-use crate::state::{BatteryLevel, ConnectionStatus, DeviceState, DiscoveredDevice};
+use crate::state::{BatteryLevel, CaseBatteryAlert, ConnectionStatus, DeviceState, DiscoveredDevice};
 use crate::tray::{TrayEvent, TrayHandle};
 use crate::ui::assets::DeviceAssets;
 use crate::ui::theme::{
@@ -62,6 +62,16 @@ pub enum PendingEq {
     },
     AdvancedEq(bool),
     CustomBands([f32; 3]),
+}
+
+pub fn format_case_low_alert(state: &DeviceState, level: u8) -> (String, String) {
+    let model = find_model(&state.selected_model_base)
+        .map(|m| m.name)
+        .unwrap_or("ear (pc)");
+    (
+        format!("{model} - Low Case Battery"),
+        format!("Charging case is at {level}%."),
+    )
 }
 
 pub fn format_tray_tooltip(state: &DeviceState) -> String {
@@ -135,7 +145,10 @@ pub struct EarApp {
     pub user_disconnected: bool,
     pub eq_locked: bool,
     pub logs_enabled: bool,
+    pub case_low_notify: bool,
+    pub case_low_threshold: u8,
     pub launch_at_startup: bool,
+    pub case_alert: CaseBatteryAlert,
     pub pending_ring: Option<PendingRing>,
     pub pending_eq: Option<PendingEq>,
     pub assets: DeviceAssets,
@@ -181,7 +194,10 @@ impl EarApp {
             user_disconnected: false,
             eq_locked: true,
             logs_enabled: saved.logs_enabled,
+            case_low_notify: saved.case_low_notify,
+            case_low_threshold: saved.case_low_threshold,
             launch_at_startup,
+            case_alert: CaseBatteryAlert::default(),
             pending_ring: None,
             pending_eq: None,
             assets: DeviceAssets::default(),
@@ -261,6 +277,8 @@ impl EarApp {
         let _ = crate::settings_store::save(&crate::settings_store::AppSettings {
             auto_connect: self.auto_connect,
             logs_enabled: self.logs_enabled,
+            case_low_notify: self.case_low_notify,
+            case_low_threshold: self.case_low_threshold,
         });
     }
 
@@ -343,6 +361,9 @@ impl EarApp {
         while let Ok(ev) = self.bt.rx.try_recv() {
             match ev {
                 BtEvent::Status(status) => {
+                    if matches!(status, ConnectionStatus::Disconnected) {
+                        self.case_alert.reset();
+                    }
                     self.state.status = status;
                 }
                 BtEvent::Devices(list) => {
@@ -404,6 +425,14 @@ impl EarApp {
         let Some(tray) = self.tray.as_ref() else {
             return;
         };
+        if let Some(level) = self.case_alert.check(
+            self.state.battery_case.as_ref(),
+            self.case_low_notify,
+            self.case_low_threshold,
+        ) {
+            let (title, body) = format_case_low_alert(&self.state, level);
+            tray.show_notification(title, body);
+        }
         let tooltip = format_tray_tooltip(&self.state);
         if tooltip != self.last_tray_tooltip {
             self.last_tray_tooltip = tooltip.clone();

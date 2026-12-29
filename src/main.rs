@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use app::EarApp;
 use bluetooth::{spawn_bt_worker, BtCommand, BtEvent};
 use eframe::egui;
-use state::{ConnectionStatus, DeviceState};
+use state::{CaseBatteryAlert, ConnectionStatus, DeviceState};
 use tray::{TrayEvent, TrayHandle};
 
 fn main() -> eframe::Result<()> {
@@ -82,7 +82,8 @@ fn run_tray_host() {
     let mut last_auto_connect_attempt: Option<Instant> = None;
     let mut ui_child: Option<Child> = None;
 
-    let settings = settings_store::load();
+    let mut settings = settings_store::load();
+    let mut case_alert = CaseBatteryAlert::default();
     let _ = bt.tx.send(BtCommand::Scan);
 
     loop {
@@ -93,6 +94,8 @@ fn run_tray_host() {
                 Ok(None) => ui_running = true,
                 Ok(Some(_)) | Err(_) => {
                     ui_child = None;
+                    settings = settings_store::load();
+                    case_alert.reset();
                     state.status = ConnectionStatus::Disconnected;
                     last_auto_connect_attempt = None;
                     let _ = bt.tx.send(BtCommand::Scan);
@@ -143,11 +146,15 @@ fn run_tray_host() {
                      bt: &bluetooth::BtHandle,
                      tray: &TrayHandle,
                      state: &mut DeviceState,
+                     case_alert: &mut CaseBatteryAlert,
                      last_tooltip: &mut String,
                      last_auto_connect_attempt: &mut Option<Instant>|
          -> bool {
             match msg {
                 Ok(BtEvent::Status(status)) => {
+                    if matches!(status, ConnectionStatus::Disconnected) {
+                        case_alert.reset();
+                    }
                     state.status = status;
                 }
                 Ok(BtEvent::Devices(list)) => {
@@ -187,6 +194,14 @@ fn run_tray_host() {
             }
 
             if !ui_active {
+                if let Some(level) = case_alert.check(
+                    state.battery_case.as_ref(),
+                    settings.case_low_notify,
+                    settings.case_low_threshold,
+                ) {
+                    let (title, body) = app::format_case_low_alert(state, level);
+                    tray.show_notification(title, body);
+                }
                 let tip = app::format_tray_tooltip(state);
                 if tip != *last_tooltip {
                     *last_tooltip = tip.clone();
@@ -204,7 +219,7 @@ fn run_tray_host() {
                     }
                 }
                 recv(bt.rx) -> msg => {
-                    if !on_bt(msg, true, &bt, &tray, &mut state, &mut last_tooltip, &mut last_auto_connect_attempt) {
+                    if !on_bt(msg, true, &bt, &tray, &mut state, &mut case_alert, &mut last_tooltip, &mut last_auto_connect_attempt) {
                         break;
                     }
                 }
@@ -218,7 +233,7 @@ fn run_tray_host() {
                     }
                 }
                 recv(bt.rx) -> msg => {
-                    if !on_bt(msg, false, &bt, &tray, &mut state, &mut last_tooltip, &mut last_auto_connect_attempt) {
+                    if !on_bt(msg, false, &bt, &tray, &mut state, &mut case_alert, &mut last_tooltip, &mut last_auto_connect_attempt) {
                         break;
                     }
                 }
